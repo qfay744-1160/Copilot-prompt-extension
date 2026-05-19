@@ -1,8 +1,8 @@
 using System.Collections.Generic;
 
-namespace CopilotPromptExtension2
+namespace CopilotPromptExtension2.Core
 {
-    internal sealed class ProjectContextSnapshot
+    public sealed class ProjectContextSnapshot
     {
         public ProjectContextSnapshot(string solutionPath)
         {
@@ -17,7 +17,7 @@ namespace CopilotPromptExtension2
         public GitContextInfo GitContext { get; set; }
     }
 
-    internal sealed class ProjectContextInfo
+    public sealed class ProjectContextInfo
     {
         public ProjectContextInfo(string name)
         {
@@ -30,13 +30,14 @@ namespace CopilotPromptExtension2
         public IList<ProjectItemContextInfo> Items { get; }
     }
 
-    internal sealed class ProjectItemContextInfo
+    public sealed class ProjectItemContextInfo
     {
-        public ProjectItemContextInfo(string name, string kind, int depth)
+        public ProjectItemContextInfo(string name, string kind, int depth, string filePath)
         {
             Name = name;
             Kind = kind;
             Depth = depth;
+            FilePath = filePath;
         }
 
         public string Name { get; }
@@ -44,5 +45,7 @@ namespace CopilotPromptExtension2
         public string Kind { get; }
 
         public int Depth { get; }
+
+        public string FilePath { get; }
     }
 }

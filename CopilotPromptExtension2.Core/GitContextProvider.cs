@@ -2,9 +2,9 @@ using System;
 using System.Diagnostics;
 using System.IO;
 
-namespace CopilotPromptExtension2
+namespace CopilotPromptExtension2.Core
 {
-    internal sealed class GitContextProvider
+    public sealed class GitContextProvider
     {
         public GitContextInfo GetContext(string solutionPath)
         {
@@ -76,7 +76,7 @@ namespace CopilotPromptExtension2
         }
     }
 
-    internal sealed class GitContextInfo
+    public sealed class GitContextInfo
     {
         public bool IsAvailable { get; set; }
 

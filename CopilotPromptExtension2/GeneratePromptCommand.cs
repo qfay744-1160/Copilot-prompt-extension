@@ -1,10 +1,10 @@
-﻿using EnvDTE;
+using CopilotPromptExtension2.Core;
+using EnvDTE;
 using EnvDTE80;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using System;
 using System.ComponentModel.Design;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using Task = System.Threading.Tasks.Task;
 
@@ -123,26 +123,7 @@ namespace CopilotPromptExtension2
 
             foreach (Project project in solution.Projects)
             {
-                if (project == null)
-                    continue;
-
-                var projectContext = new ProjectContextInfo(project.Name);
-                snapshot.Projects.Add(projectContext);
-
-                try
-                {
-                    if (project.ProjectItems != null)
-                    {
-                        foreach (ProjectItem item in project.ProjectItems)
-                        {
-                            AppendProjectItem(item, projectContext, 0);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    projectContext.Items.Add(new ProjectItemContextInfo("[Error reading project items: " + ex.Message + "]", "Error", 0));
-                }
+                AppendProject(project, snapshot);
             }
 
             DomainScaffoldingRequest request;
@@ -156,17 +137,113 @@ namespace CopilotPromptExtension2
                 request = form.Request;
             }
 
+            var redaction = new SensitiveDataRedactor().Redact(request.TechnicalRequirement);
+            var referenceFeature = new ReferenceFeatureDetector().Detect(snapshot, request.SourceFeatureName);
+            var scaffoldPlan = new ScaffoldPlanner().CreatePlan(request, referenceFeature);
+            var validationReport = new GenerationValidator().ValidatePromptPreview(redaction, referenceFeature, scaffoldPlan);
             var prompt = new PromptTemplateBuilder().Build(request, snapshot);
 
             Clipboard.SetText(prompt);
 
+            using (var previewForm = new ScaffoldPreviewForm(prompt, scaffoldPlan, validationReport))
+            {
+                if (previewForm.ShowDialog() != DialogResult.OK)
+                {
+                    VsShellUtilities.ShowMessageBox(
+                        this.package,
+                        "The prompt has been copied to the clipboard. No files were generated.",
+                        "Copilot Scaffold Prompt",
+                        OLEMSGICON.OLEMSGICON_INFO,
+                        OLEMSGBUTTON.OLEMSGBUTTON_OK,
+                        OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+                    return;
+                }
+            }
+
+            var generationResult = new ScaffoldFileGenerator().Generate(request, scaffoldPlan);
+            var generatedValidationReport = new GenerationValidator().ValidateGeneratedFiles(request, scaffoldPlan);
+            var updatedGitContext = new GitContextProvider().GetContext(solution.FullName);
+            var fileInstructions = new FileAdaptationInstructionBuilder().BuildMarkdown(request, scaffoldPlan);
+            var fileInstructionsPath = new FileAdaptationInstructionWriter().Write(solution.FullName, fileInstructions);
+            var residualScanner = new ResidualReferenceScanner();
+            var residualReport = residualScanner.Scan(request, scaffoldPlan);
+            var manualReviewPath = new ManualReviewFindingWriter().Write(
+                solution.FullName,
+                residualScanner.BuildMarkdown(residualReport));
+            var summaryJson = new GenerationSummaryBuilder().BuildJson(
+                request,
+                redaction,
+                scaffoldPlan,
+                generationResult,
+                generatedValidationReport,
+                updatedGitContext);
+            var reportPath = new GenerationSummaryWriter().Write(solution.FullName, summaryJson);
+
             VsShellUtilities.ShowMessageBox(
                 this.package,
-                prompt + Environment.NewLine + Environment.NewLine + "The prompt has been copied to the clipboard.",
-                "Copilot Scaffold Prompt",
+                BuildGenerationResultMessage(
+                    generationResult,
+                    generatedValidationReport,
+                    updatedGitContext,
+                    reportPath,
+                    fileInstructionsPath,
+                    manualReviewPath,
+                    residualReport.Findings.Count),
+                "Copilot Scaffold Result",
                 OLEMSGICON.OLEMSGICON_INFO,
                 OLEMSGBUTTON.OLEMSGBUTTON_OK,
                 OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+        }
+
+        private void AppendProject(Project project, ProjectContextSnapshot snapshot)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            if (project == null)
+                return;
+
+            if (IsSolutionFolder(project))
+            {
+                AppendSolutionFolderProjects(project, snapshot);
+                return;
+            }
+
+            var projectContext = new ProjectContextInfo(project.Name);
+            snapshot.Projects.Add(projectContext);
+
+            try
+            {
+                if (project.ProjectItems != null)
+                {
+                    foreach (ProjectItem item in project.ProjectItems)
+                    {
+                        AppendProjectItem(item, projectContext, 0);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                projectContext.Items.Add(new ProjectItemContextInfo("[Error reading project items: " + ex.Message + "]", "Error", 0, null));
+            }
+        }
+
+        private void AppendSolutionFolderProjects(Project project, ProjectContextSnapshot snapshot)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            try
+            {
+                if (project.ProjectItems == null)
+                    return;
+
+                foreach (ProjectItem item in project.ProjectItems)
+                {
+                    AppendProject(TryGetSubProject(item), snapshot);
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
 
         private void AppendProjectItem(ProjectItem item, ProjectContextInfo projectContext, int depth)
@@ -176,7 +253,7 @@ namespace CopilotPromptExtension2
             if (item == null)
                 return;
 
-            projectContext.Items.Add(new ProjectItemContextInfo(item.Name, item.Kind, depth));
+            projectContext.Items.Add(new ProjectItemContextInfo(item.Name, item.Kind, depth, TryGetFilePath(item)));
 
             if (item.ProjectItems == null)
                 return;
@@ -185,6 +262,92 @@ namespace CopilotPromptExtension2
             {
                 AppendProjectItem(childItem, projectContext, depth + 1);
             }
+        }
+
+        private static string TryGetFilePath(ProjectItem item)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            try
+            {
+                if (item.FileCount > 0)
+                {
+                    return item.FileNames[1];
+                }
+            }
+            catch (ArgumentException)
+            {
+            }
+            catch (NotImplementedException)
+            {
+            }
+
+            return null;
+        }
+
+        private static bool IsSolutionFolder(Project project)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            try
+            {
+                return string.Equals(project.Kind, ProjectKinds.vsProjectKindSolutionFolder, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (NotImplementedException)
+            {
+                return false;
+            }
+        }
+
+        private static Project TryGetSubProject(ProjectItem item)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            try
+            {
+                return item == null ? null : item.SubProject;
+            }
+            catch (NotImplementedException)
+            {
+                return null;
+            }
+        }
+
+        private static string BuildGenerationResultMessage(
+            ScaffoldGenerationResult generationResult,
+            ValidationReport validationReport,
+            GitContextInfo gitContext,
+            string reportPath,
+            string fileInstructionsPath,
+            string manualReviewPath,
+            int manualReviewFindingCount)
+        {
+            var message = "Scaffold generation completed." + Environment.NewLine +
+                          "Created: " + generationResult.CreatedCount + Environment.NewLine +
+                          "Skipped: " + generationResult.SkippedCount + Environment.NewLine +
+                          "Failed: " + generationResult.FailedCount + Environment.NewLine +
+                          "Validation: " + validationReport.Result + Environment.NewLine +
+                          "Summary report: " + reportPath + Environment.NewLine +
+                          "File adaptation instructions: " + fileInstructionsPath + Environment.NewLine +
+                          "Manual review findings: " + manualReviewPath + " (" + manualReviewFindingCount + ")" + Environment.NewLine +
+                          Environment.NewLine;
+
+            foreach (var file in generationResult.Files)
+            {
+                message += file.Status + ": " + file.FilePath + " - " + file.Message + Environment.NewLine;
+            }
+
+            message += Environment.NewLine + "Git modified files:" + Environment.NewLine;
+            if (gitContext == null || !gitContext.IsAvailable || string.IsNullOrWhiteSpace(gitContext.ModifiedFiles))
+            {
+                message += "No modified files reported by git status.";
+            }
+            else
+            {
+                message += gitContext.ModifiedFiles;
+            }
+
+            return message;
         }
     }
 }

@@ -1,6 +1,6 @@
-namespace CopilotPromptExtension2
+namespace CopilotPromptExtension2.Core
 {
-    internal sealed class DomainScaffoldingRequest
+    public sealed class DomainScaffoldingRequest
     {
         public string TargetFeatureName { get; set; }
 

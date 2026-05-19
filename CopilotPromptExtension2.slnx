@@ -6,4 +6,8 @@
   </Configurations>
   <Project Path="CopilotPromptExtension2/CopilotPromptExtension2.csproj" Id="42fde987-ddca-43a9-a26b-844e8416edae">
   </Project>
+  <Project Path="CopilotPromptExtension2.Core/CopilotPromptExtension2.Core.csproj" Id="f4c37ec0-4260-43aa-90e8-3736bc5c9328">
+  </Project>
+  <Project Path="CopilotPromptExtension2.Core.Tests/CopilotPromptExtension2.Core.Tests.csproj" Id="cd07a105-13dc-4c04-9b02-50d5f78f6d30">
+  </Project>
 </Solution>

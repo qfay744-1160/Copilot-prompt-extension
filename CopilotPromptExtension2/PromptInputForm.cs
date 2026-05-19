@@ -1,5 +1,7 @@
+using CopilotPromptExtension2.Core;
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 
 namespace CopilotPromptExtension2
@@ -53,7 +55,7 @@ namespace CopilotPromptExtension2
             root.Controls.Add(targetFeatureTextBox, 0, 1);
             root.Controls.Add(CreateLabel("Reference feature"), 0, 2);
             root.Controls.Add(sourceFeatureTextBox, 0, 3);
-            root.Controls.Add(CreateLabel("Technical requirement"), 0, 4);
+            root.Controls.Add(CreateRequirementHeader(), 0, 4);
             root.Controls.Add(requirementTextBox, 0, 5);
             root.Controls.Add(CreateButtonPanel(), 0, 6);
 
@@ -90,6 +92,76 @@ namespace CopilotPromptExtension2
                 Dock = DockStyle.Top,
                 Text = value
             };
+        }
+
+        private Control CreateRequirementHeader()
+        {
+            var label = CreateLabel("Technical requirement");
+
+            var importButton = new Button
+            {
+                Text = "Import Requirement...",
+                Width = 150,
+                Height = 26,
+                Anchor = AnchorStyles.Right
+            };
+            importButton.Click += ImportRequirementButton_Click;
+
+            var panel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                ColumnCount = 2,
+                RowCount = 1,
+                AutoSize = true,
+                Margin = new Padding(0, 6, 0, 4)
+            };
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            panel.Controls.Add(label, 0, 0);
+            panel.Controls.Add(importButton, 1, 0);
+
+            return panel;
+        }
+
+        private void ImportRequirementButton_Click(object sender, EventArgs e)
+        {
+            using (var dialog = new OpenFileDialog())
+            {
+                dialog.Title = "Import Technical Requirement";
+                dialog.Filter = "Requirement documents (*.txt;*.md)|*.txt;*.md|Text files (*.txt)|*.txt|Markdown files (*.md)|*.md";
+                dialog.CheckFileExists = true;
+                dialog.Multiselect = false;
+
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+
+                try
+                {
+                    requirementTextBox.Text = File.ReadAllText(dialog.FileName);
+                    requirementTextBox.SelectionStart = 0;
+                    requirementTextBox.SelectionLength = 0;
+                }
+                catch (IOException ex)
+                {
+                    ShowImportError(ex.Message);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    ShowImportError(ex.Message);
+                }
+            }
+        }
+
+        private void ShowImportError(string message)
+        {
+            MessageBox.Show(
+                this,
+                "Could not import the requirement document." + Environment.NewLine + message,
+                "Import Requirement",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
         }
 
         private FlowLayoutPanel CreateButtonPanel()
