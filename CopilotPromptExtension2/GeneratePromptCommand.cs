@@ -4,7 +4,9 @@ using EnvDTE80;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel.Design;
+using System.IO;
 using System.Windows.Forms;
 using Task = System.Threading.Tasks.Task;
 
@@ -140,12 +142,13 @@ namespace CopilotPromptExtension2
             var redaction = new SensitiveDataRedactor().Redact(request.TechnicalRequirement);
             var referenceFeature = new ReferenceFeatureDetector().Detect(snapshot, request.SourceFeatureName);
             var scaffoldPlan = new ScaffoldPlanner().CreatePlan(request, referenceFeature);
-            var validationReport = new GenerationValidator().ValidatePromptPreview(redaction, referenceFeature, scaffoldPlan);
+            var validationReport = new GenerationValidator().ValidatePromptPreview(request, redaction, referenceFeature, scaffoldPlan);
             var prompt = new PromptTemplateBuilder().Build(request, snapshot);
 
             Clipboard.SetText(prompt);
 
-            using (var previewForm = new ScaffoldPreviewForm(prompt, scaffoldPlan, validationReport))
+            var sendToCopilot = false;
+            using (var previewForm = new ScaffoldPreviewForm(prompt, scaffoldPlan, validationReport, request.UseCopilotAssistance))
             {
                 if (previewForm.ShowDialog() != DialogResult.OK)
                 {
@@ -158,10 +161,13 @@ namespace CopilotPromptExtension2
                         OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
                     return;
                 }
+
+                sendToCopilot = previewForm.SendToCopilot;
             }
 
             var generationResult = new ScaffoldFileGenerator().Generate(request, scaffoldPlan);
             var generatedValidationReport = new GenerationValidator().ValidateGeneratedFiles(request, scaffoldPlan);
+            var buildValidationResult = RunOptionalBuildValidation(solution, request.RunSolutionBuildValidation);
             var updatedGitContext = new GitContextProvider().GetContext(solution.FullName);
             var fileInstructions = new FileAdaptationInstructionBuilder().BuildMarkdown(request, scaffoldPlan);
             var fileInstructionsPath = new FileAdaptationInstructionWriter().Write(solution.FullName, fileInstructions);
@@ -170,6 +176,15 @@ namespace CopilotPromptExtension2
             var manualReviewPath = new ManualReviewFindingWriter().Write(
                 solution.FullName,
                 residualScanner.BuildMarkdown(residualReport));
+            var qualityReport = new GenerationQualityReportBuilder().BuildMarkdown(
+                request,
+                redaction,
+                scaffoldPlan,
+                generationResult,
+                generatedValidationReport,
+                residualReport,
+                buildValidationResult);
+            var qualityReportPath = new GenerationQualityReportWriter().Write(solution.FullName, qualityReport);
             var summaryJson = new GenerationSummaryBuilder().BuildJson(
                 request,
                 redaction,
@@ -178,6 +193,78 @@ namespace CopilotPromptExtension2
                 generatedValidationReport,
                 updatedGitContext);
             var reportPath = new GenerationSummaryWriter().Write(solution.FullName, summaryJson);
+            var copilotResultMessage = "Copilot proposal: Not requested.";
+            if (sendToCopilot)
+            {
+                var approvedContextPath = new CopilotContextPackageWriter().WriteApprovedPrompt(solution.FullName, prompt);
+                var proposalPath = Path.Combine(Path.GetDirectoryName(approvedContextPath), "copilot-proposal.md");
+                copilotResultMessage = new CopilotBridgeLauncher()
+                    .LaunchProposal(request.CopilotBridgePath, approvedContextPath, proposalPath)
+                    .Message;
+            }
+            var copilotPatchResultMessage = "Copilot patch preview: Not requested.";
+            if (request.RequestCopilotPatchPreview)
+            {
+                IReadOnlyList<string> approvedAdditionalTargetFiles = Array.Empty<string>();
+                var previousPatchPreviewPath = Path.Combine(
+                    Path.GetDirectoryName(solution.FullName),
+                    ".generation",
+                    "copilot-patch-preview.md");
+                if (File.Exists(previousPatchPreviewPath))
+                {
+                    var dependencyRequest = new CopilotDependencyExpansionParser().Parse(
+                        request,
+                        scaffoldPlan,
+                        File.ReadAllText(previousPatchPreviewPath));
+                    if (dependencyRequest.ApprovableTargetFiles.Count > 0)
+                    {
+                        using (var expansionForm = new CopilotDependencyExpansionForm(dependencyRequest))
+                        {
+                            if (expansionForm.ShowDialog() == DialogResult.OK)
+                            {
+                                approvedAdditionalTargetFiles = expansionForm.ApprovedTargetFiles;
+                            }
+                        }
+                    }
+                }
+
+                var patchContext = new CopilotPatchContextBuilder().Build(
+                    request,
+                    scaffoldPlan,
+                    approvedAdditionalTargetFiles);
+                if (patchContext.EditableTargetFiles.Count == 0)
+                {
+                    copilotPatchResultMessage = "Copilot patch preview: No eligible generated target files were available for the first review batch.";
+                }
+                else
+                {
+                    using (var patchReviewForm = new CopilotPatchReviewForm(patchContext))
+                    {
+                        if (patchReviewForm.ShowDialog() == DialogResult.OK)
+                        {
+                            var patchContextPath = new CopilotPatchContextWriter().WriteApprovedContext(solution.FullName, patchContext);
+                            var patchPreviewPath = Path.Combine(Path.GetDirectoryName(patchContextPath), "copilot-patch-preview.md");
+                            copilotPatchResultMessage = new CopilotBridgeLauncher()
+                                .LaunchPatchPreview(
+                                    request.CopilotBridgePath,
+                                    patchContextPath,
+                                    patchPreviewPath,
+                                    request.TargetFeatureName,
+                                    request.SourceFeatureName)
+                                .Message;
+                            if (patchContext.AdditionalEditableTargetFiles.Count > 0)
+                            {
+                                copilotPatchResultMessage += " Developer-approved dependency expansion files included: " +
+                                                             patchContext.AdditionalEditableTargetFiles.Count + ".";
+                            }
+                        }
+                        else
+                        {
+                            copilotPatchResultMessage = "Copilot patch preview: Skipped because code-context sharing was not approved.";
+                        }
+                    }
+                }
+            }
 
             VsShellUtilities.ShowMessageBox(
                 this.package,
@@ -188,11 +275,46 @@ namespace CopilotPromptExtension2
                     reportPath,
                     fileInstructionsPath,
                     manualReviewPath,
-                    residualReport.Findings.Count),
+                    residualReport.Findings.Count,
+                    qualityReportPath,
+                    buildValidationResult,
+                    copilotResultMessage,
+                    copilotPatchResultMessage),
                 "Copilot Scaffold Result",
                 OLEMSGICON.OLEMSGICON_INFO,
                 OLEMSGBUTTON.OLEMSGBUTTON_OK,
                 OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+        }
+
+        private static BuildValidationResult RunOptionalBuildValidation(Solution solution, bool requested)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!requested)
+            {
+                return BuildValidationResult.NotRequested();
+            }
+
+            try
+            {
+                solution.SolutionBuild.Build(true);
+                var failedProjects = solution.SolutionBuild.LastBuildInfo;
+                if (failedProjects == 0)
+                {
+                    return new BuildValidationResult(
+                        true,
+                        "Passed",
+                        "Visual Studio reported a successful solution build. Newly created files are compiled only when the target project includes them.");
+                }
+
+                return new BuildValidationResult(
+                    true,
+                    "Failed",
+                    "Visual Studio reported " + failedProjects + " failed project(s). Newly created files may also need project inclusion before full compile validation.");
+            }
+            catch (Exception ex)
+            {
+                return new BuildValidationResult(true, "Failed", "Visual Studio build validation could not complete: " + ex.Message);
+            }
         }
 
         private void AppendProject(Project project, ProjectContextSnapshot snapshot)
@@ -320,7 +442,11 @@ namespace CopilotPromptExtension2
             string reportPath,
             string fileInstructionsPath,
             string manualReviewPath,
-            int manualReviewFindingCount)
+            int manualReviewFindingCount,
+            string qualityReportPath,
+            BuildValidationResult buildValidationResult,
+            string copilotResultMessage,
+            string copilotPatchResultMessage)
         {
             var message = "Scaffold generation completed." + Environment.NewLine +
                           "Created: " + generationResult.CreatedCount + Environment.NewLine +
@@ -330,6 +456,10 @@ namespace CopilotPromptExtension2
                           "Summary report: " + reportPath + Environment.NewLine +
                           "File adaptation instructions: " + fileInstructionsPath + Environment.NewLine +
                           "Manual review findings: " + manualReviewPath + " (" + manualReviewFindingCount + ")" + Environment.NewLine +
+                          "Quality report: " + qualityReportPath + Environment.NewLine +
+                          "Build validation: " + buildValidationResult.Result + Environment.NewLine +
+                          copilotResultMessage + Environment.NewLine +
+                          copilotPatchResultMessage + Environment.NewLine +
                           Environment.NewLine;
 
             foreach (var file in generationResult.Files)

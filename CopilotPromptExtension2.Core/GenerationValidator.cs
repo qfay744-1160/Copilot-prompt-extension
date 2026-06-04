@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -12,7 +13,14 @@ namespace CopilotPromptExtension2.Core
     {
         public ValidationReport ValidatePromptPreview(RedactionResult redaction, ReferenceFeatureMatch referenceFeature, ScaffoldPlan scaffoldPlan)
         {
+            return ValidatePromptPreview(null, redaction, referenceFeature, scaffoldPlan);
+        }
+
+        public ValidationReport ValidatePromptPreview(DomainScaffoldingRequest request, RedactionResult redaction, ReferenceFeatureMatch referenceFeature, ScaffoldPlan scaffoldPlan)
+        {
             var findings = new List<ValidationFinding>();
+
+            ValidateRequirementInput(request, redaction, findings);
 
             if (redaction != null && redaction.HasRedactions)
             {
@@ -34,6 +42,74 @@ namespace CopilotPromptExtension2.Core
             }
 
             return new ValidationReport(findings.Any(finding => finding.Severity == ValidationSeverity.Error) ? "Failed" : "Passed", findings);
+        }
+
+        private static void ValidateRequirementInput(
+            DomainScaffoldingRequest request,
+            RedactionResult redaction,
+            ICollection<ValidationFinding> findings)
+        {
+            if (request == null)
+            {
+                return;
+            }
+
+            var requirement = redaction == null ? request.TechnicalRequirement : redaction.Value;
+            if (string.IsNullOrWhiteSpace(requirement) ||
+                requirement.IndexOf("Paste the technical requirement", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                findings.Add(ValidationFinding.Error("Provide a real technical requirement before generating a scaffold or Copilot proposal."));
+                return;
+            }
+
+            var target = request.TargetFeatureName == null ? string.Empty : request.TargetFeatureName.Trim();
+            var source = request.SourceFeatureName == null ? string.Empty : request.SourceFeatureName.Trim();
+            var featurePattern = new Regex(@"\b[A-Za-z][A-Za-z0-9]*Payment\b", RegexOptions.IgnoreCase);
+            foreach (var line in requirement.Replace("\r\n", "\n").Split('\n'))
+            {
+                if (!DeclaresTargetFeatureOrFiles(line))
+                {
+                    continue;
+                }
+
+                foreach (Match match in featurePattern.Matches(line))
+                {
+                    var namedFeature = match.Value;
+                    if (IsWorkflowOperationName(namedFeature))
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(namedFeature, target, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(namedFeature, source, StringComparison.OrdinalIgnoreCase))
+                    {
+                        findings.Add(ValidationFinding.Error(
+                            "Technical requirement names target feature '" + namedFeature +
+                            "', but the selected target feature is '" + target + "'. Correct the requirement before generation."));
+                        return;
+                    }
+                }
+            }
+        }
+
+        private static bool DeclaresTargetFeatureOrFiles(string line)
+        {
+            if (line.IndexOf("target feature", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return Regex.IsMatch(
+                line ?? string.Empty,
+                @"\b(create|generate|propose)\b[^\r\n.]*\b(feature|domain|scaffold|files?)\b",
+                RegexOptions.IgnoreCase);
+        }
+
+        private static bool IsWorkflowOperationName(string value)
+        {
+            return string.Equals(value, "ProcessPayment", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(value, "VerifyPayment", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(value, "UpdatePayment", StringComparison.OrdinalIgnoreCase);
         }
 
         public ValidationReport ValidateGeneratedFiles(ScaffoldPlan scaffoldPlan)

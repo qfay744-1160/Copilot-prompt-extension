@@ -15,6 +15,7 @@ namespace CopilotPromptExtension2.Core
         private readonly GenerationValidator generationValidator;
         private readonly GenerationSummaryBuilder generationSummaryBuilder;
         private readonly FileAdaptationInstructionBuilder fileAdaptationInstructionBuilder;
+        private readonly StructuredRequirementParser structuredRequirementParser;
 
         public PromptTemplateBuilder()
             : this(
@@ -26,7 +27,8 @@ namespace CopilotPromptExtension2.Core
                 new ScaffoldPlanner(),
                 new GenerationValidator(),
                 new GenerationSummaryBuilder(),
-                new FileAdaptationInstructionBuilder())
+                new FileAdaptationInstructionBuilder(),
+                new StructuredRequirementParser())
         {
         }
 
@@ -39,7 +41,8 @@ namespace CopilotPromptExtension2.Core
             ScaffoldPlanner scaffoldPlanner,
             GenerationValidator generationValidator,
             GenerationSummaryBuilder generationSummaryBuilder,
-            FileAdaptationInstructionBuilder fileAdaptationInstructionBuilder)
+            FileAdaptationInstructionBuilder fileAdaptationInstructionBuilder,
+            StructuredRequirementParser structuredRequirementParser)
         {
             this.requirementChunker = requirementChunker ?? throw new ArgumentNullException(nameof(requirementChunker));
             this.sourcePatternAnalyzer = sourcePatternAnalyzer ?? throw new ArgumentNullException(nameof(sourcePatternAnalyzer));
@@ -50,6 +53,7 @@ namespace CopilotPromptExtension2.Core
             this.generationValidator = generationValidator ?? throw new ArgumentNullException(nameof(generationValidator));
             this.generationSummaryBuilder = generationSummaryBuilder ?? throw new ArgumentNullException(nameof(generationSummaryBuilder));
             this.fileAdaptationInstructionBuilder = fileAdaptationInstructionBuilder ?? throw new ArgumentNullException(nameof(fileAdaptationInstructionBuilder));
+            this.structuredRequirementParser = structuredRequirementParser ?? throw new ArgumentNullException(nameof(structuredRequirementParser));
         }
 
         public string Build(DomainScaffoldingRequest request, ProjectContextSnapshot snapshot)
@@ -66,10 +70,11 @@ namespace CopilotPromptExtension2.Core
 
             var redaction = sensitiveDataRedactor.Redact(request.TechnicalRequirement);
             var requirementChunks = requirementChunker.Chunk(redaction.Value);
+            var structuredRequirement = structuredRequirementParser.Parse(redaction.Value);
             var sourcePatterns = sourcePatternAnalyzer.Analyze(snapshot);
             var referenceFeature = referenceFeatureDetector.Detect(snapshot, request.SourceFeatureName);
             var scaffoldPlan = scaffoldPlanner.CreatePlan(request, referenceFeature);
-            var validationReport = generationValidator.ValidatePromptPreview(redaction, referenceFeature, scaffoldPlan);
+            var validationReport = generationValidator.ValidatePromptPreview(request, redaction, referenceFeature, scaffoldPlan);
             var summaryJson = generationSummaryBuilder.BuildJson(request, redaction, scaffoldPlan, validationReport);
 
             var prompt = new StringBuilder();
@@ -77,7 +82,7 @@ namespace CopilotPromptExtension2.Core
             prompt.AppendLine();
             prompt.AppendLine("## Safety Contract");
             prompt.AppendLine("- Human-in-the-loop: do not create, overwrite, commit, push, pull, merge, or delete files without explicit developer confirmation.");
-            prompt.AppendLine("- Do not send this prompt or source context to external services automatically.");
+            prompt.AppendLine("- Do not send this prompt or source context to external services without explicit developer review and approval.");
             prompt.AppendLine("- Use the scaffold preview as a proposal; skip existing files by default.");
             prompt.AppendLine("- Do not modify Program.cs, Startup.cs, appsettings.json, project files, or global configuration unless the developer explicitly approves.");
             prompt.AppendLine("- Sensitive values have been redacted before prompt generation.");
@@ -98,6 +103,7 @@ namespace CopilotPromptExtension2.Core
                 prompt.AppendLine();
             }
 
+            AppendStructuredRequirement(prompt, structuredRequirement);
             AppendReferenceFeature(prompt, referenceFeature);
             AppendScaffoldPreview(prompt, scaffoldPlan);
             AppendFileAdaptationPlan(prompt, fileAdaptationInstructionBuilder.BuildMarkdown(request, scaffoldPlan));
@@ -142,8 +148,23 @@ namespace CopilotPromptExtension2.Core
             prompt.AppendLine("3. Generate code in small, reviewable chunks aligned to the requirement chunks.");
             prompt.AppendLine("4. List modified files and explain how each file maps to the requirement.");
             prompt.AppendLine("5. Call out assumptions, missing requirement details, security concerns, and review findings.");
+            prompt.AppendLine("6. Return proposals only; do not write or modify local files automatically.");
 
             return prompt.ToString();
+        }
+
+        private static void AppendStructuredRequirement(StringBuilder prompt, StructuredRequirement requirement)
+        {
+            prompt.AppendLine("## Structured Requirement Signals");
+            prompt.AppendLine("- These signals are extracted locally from the technical requirement and should be confirmed by the developer.");
+            AppendList(prompt, "Feature behaviours", requirement.FeatureBehaviours);
+            AppendList(prompt, "Endpoints", requirement.Endpoints);
+            AppendList(prompt, "Validation rules", requirement.ValidationRules);
+            AppendList(prompt, "Error handling rules", requirement.ErrorHandlingRules);
+            AppendList(prompt, "Logging rules", requirement.LoggingRules);
+            AppendList(prompt, "Testing requirements", requirement.TestingRequirements);
+            AppendList(prompt, "Safety constraints", requirement.SafetyConstraints);
+            prompt.AppendLine();
         }
 
         private static void AppendReferenceFeature(StringBuilder prompt, ReferenceFeatureMatch referenceFeature)

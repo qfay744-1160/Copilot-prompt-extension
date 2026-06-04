@@ -10,4 +10,6 @@
   </Project>
   <Project Path="CopilotPromptExtension2.Core.Tests/CopilotPromptExtension2.Core.Tests.csproj" Id="cd07a105-13dc-4c04-9b02-50d5f78f6d30">
   </Project>
+  <Project Path="CopilotPromptExtension2.AiBridge/CopilotPromptExtension2.AiBridge.csproj" Id="64513453-76bd-4f7c-93dd-6e440f5305ca">
+  </Project>
 </Solution>

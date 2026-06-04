@@ -75,6 +75,73 @@ namespace CopilotPromptExtension2.Core.Tests
             Assert.Contains(report.Findings, finding => finding.Message.Contains("already exist"));
         }
 
+        [Fact]
+        public void ValidatePromptPreview_FailsWhenRequirementNamesDifferentTargetFeature()
+        {
+            var request = new DomainScaffoldingRequest
+            {
+                SourceFeatureName = "APayment",
+                TargetFeatureName = "OPayment",
+                TechnicalRequirement = "Create a new OPayment feature.\nCreate new LPayment files only."
+            };
+
+            var report = new GenerationValidator().ValidatePromptPreview(
+                request,
+                new RedactionResult(request.TechnicalRequirement, false, 0),
+                new ReferenceFeatureMatch("APayment", new ReferenceFeatureFile[0], false, "ok"),
+                new ScaffoldPlan(new ScaffoldFilePlan[0], false, "none"));
+
+            Assert.Equal("Failed", report.Result);
+            Assert.Contains(report.Findings, finding => finding.Message.Contains("LPayment") && finding.Message.Contains("OPayment"));
+        }
+
+        [Fact]
+        public void ValidatePromptPreview_FailsWhenRequirementPlaceholderWasNotReplaced()
+        {
+            var request = new DomainScaffoldingRequest
+            {
+                SourceFeatureName = "APayment",
+                TargetFeatureName = "OPayment",
+                TechnicalRequirement = "Paste the technical requirement document or feature summary here."
+            };
+
+            var report = new GenerationValidator().ValidatePromptPreview(
+                request,
+                new RedactionResult(request.TechnicalRequirement, false, 0),
+                new ReferenceFeatureMatch("APayment", new ReferenceFeatureFile[0], false, "ok"),
+                new ScaffoldPlan(new ScaffoldFilePlan[0], false, "none"));
+
+            Assert.Equal("Failed", report.Result);
+            Assert.Contains(report.Findings, finding => finding.Message.Contains("real technical requirement"));
+        }
+
+        [Fact]
+        public void ValidatePromptPreview_AllowsProcessAndVerifyMethodNamesInProcessOnlyRequirement()
+        {
+            var request = new DomainScaffoldingRequest
+            {
+                SourceFeatureName = "APayment",
+                TargetFeatureName = "YPayment",
+                TechnicalRequirement =
+                    "Create a new YPayment feature based on APayment.\n" +
+                    "YPayment is process-only.\n" +
+                    "- Do not retain VerifyPayment as the target business workflow.\n" +
+                    "- The amount validation must be connected to ProcessPayment.\n" +
+                    "- Generate or adapt tests for the ProcessPayment workflow only.\n" +
+                    "- Do not create tests whose primary behavior is VerifyPayment for this process-only target feature.\n" +
+                    "- Create or propose changes only for YPayment target files."
+            };
+
+            var report = new GenerationValidator().ValidatePromptPreview(
+                request,
+                new RedactionResult(request.TechnicalRequirement, false, 0),
+                new ReferenceFeatureMatch("APayment", new ReferenceFeatureFile[0], false, "ok"),
+                new ScaffoldPlan(new ScaffoldFilePlan[0], false, "none"));
+
+            Assert.Equal("Passed", report.Result);
+            Assert.DoesNotContain(report.Findings, finding => finding.Severity == ValidationSeverity.Error);
+        }
+
         private ProjectContextSnapshot CreateSnapshot(params string[] filePaths)
         {
             var snapshot = new ProjectContextSnapshot(Path.Combine(tempDirectory, "Sample.sln"));

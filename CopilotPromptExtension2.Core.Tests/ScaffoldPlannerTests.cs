@@ -33,6 +33,43 @@ namespace CopilotPromptExtension2.Core.Tests
             Assert.EndsWith(Path.Combine("Modules", "DPayment", "Services", "DPayService.cs"), plan.Files[0].TargetFilePath);
         }
 
+        [Fact]
+        public void CreatePlan_ExcludesExplicitlyUnwantedWorkflowsAndProductionMockData()
+        {
+            var referenceFeature = new ReferenceFeatureMatch(
+                "APayment",
+                new[]
+                {
+                    CreateReference("Models", "VerifyPaymentRequest.cs"),
+                    CreateReference("Processors", "APaymentUpdateProcessor.cs"),
+                    CreateReference("Services", "APayService.cs"),
+                    CreateReference("MockData", "MockDataHelper.cs")
+                },
+                false,
+                "Found");
+            var request = new DomainScaffoldingRequest
+            {
+                SourceFeatureName = "APayment",
+                TargetFeatureName = "OPayment",
+                TechnicalRequirement =
+                    "Create OPayment files only.\n" +
+                    "Do not generate verify or update workflows.\n" +
+                    "Do not use mock data in production code."
+            };
+
+            var plan = new ScaffoldPlanner().CreatePlan(request, referenceFeature);
+
+            Assert.Single(plan.Files);
+            Assert.Contains("OPayService.cs", plan.Files[0].TargetFilePath);
+            Assert.Contains("excluded by explicit technical requirement", plan.Message);
+        }
+
+        private ReferenceFeatureFile CreateReference(string folder, string fileName)
+        {
+            var path = Path.Combine(tempDirectory, "Modules", "APayment", folder, fileName);
+            return new ReferenceFeatureFile("APayment", fileName, path);
+        }
+
         public void Dispose()
         {
             if (Directory.Exists(tempDirectory))

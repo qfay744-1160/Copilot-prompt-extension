@@ -22,8 +22,10 @@ namespace CopilotPromptExtension2.Core.Tests
             Assert.Contains("Target feature: Payments", prompt);
             Assert.Contains("Reference feature: Orders", prompt);
             Assert.Contains("Technical Requirement Chunks", prompt);
+            Assert.Contains("Structured Requirement Signals", prompt);
             Assert.Contains("Roslyn Pattern Summary", prompt);
             Assert.Contains("Generated Code Review Checklist", prompt);
+            Assert.Contains("do not write or modify local files automatically", prompt);
         }
     }
 }

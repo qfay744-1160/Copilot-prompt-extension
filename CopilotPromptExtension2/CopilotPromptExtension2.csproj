@@ -47,6 +47,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="GeneratePromptCommand.cs" />
+    <Compile Include="CopilotBridgeLauncher.cs" />
+    <Compile Include="CopilotDependencyExpansionForm.cs" />
+    <Compile Include="CopilotPatchReviewForm.cs" />
     <Compile Include="PromptInputForm.cs" />
     <Compile Include="ScaffoldPreviewForm.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
